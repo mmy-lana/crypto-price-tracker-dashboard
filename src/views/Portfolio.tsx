@@ -1,298 +1,388 @@
-import { useState, useMemo, type SyntheticEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
+import { useApp } from '../hooks/useApps';
 import { useMarketData } from '../hooks/useCoinGecko';
+import { formatCurrency, formatDateTime, formatPercent, formatQuantity } from '../utils/format';
+import { readHoldings, writeHoldings } from '../utils/storage';
+import type { Holding } from '../types';
+import Badge from '../components/ui/Badge';
+import Button from '../components/ui/Button';
+import ChangeValue from '../components/ui/ChangeValue';
 
-interface Transaction {
-  id: string;
-  coinId: string;
-  coinSymbol: string;
-  quantity: number;
-  buyPrice: number;
-  timestamp: number;
+interface FieldErrors {
+  coin?: string;
+  quantity?: string;
+  price?: string;
 }
 
-// FIX: Generate the transaction object outside the React component.
-// This is isolated from the React rendering engine and satisfies the purity rule.
-function generateTransactionObject(params: {
-  coinId: string;
-  coinSymbol: string;
-  quantity: number;
-  buyPrice: number;
-}): Transaction {
-  return {
-    id: Math.random().toString(36).substring(2, 9),
-    coinId: params.coinId,
-    coinSymbol: params.coinSymbol,
-    quantity: params.quantity,
-    buyPrice: params.buyPrice,
-    timestamp: Date.now()
-  };
+function newId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/** Built outside render: the timestamp and id belong to the moment of submit. */
+function buildHolding(coinId: string, coinSymbol: string, quantity: number, buyPrice: number): Holding {
+  return { id: newId(), coinId, coinSymbol, quantity, buyPrice, timestamp: Date.now() };
 }
 
 export default function Portfolio() {
-  const { data: coins, loading } = useMarketData('usd', 20);
-  
-  // Lazy state initializer...
-  const [transactions, setTransactions] = useState<Transaction[]>(() => {
-    const cached = localStorage.getItem('nexus_ledger');
-    if (cached) {
-      try {
-        return JSON.parse(cached);
-      } catch (e) {
-        console.error("LEDGER ERROR: Could not parse local transactions.", e);
-      }
+  const { refreshKey, openTab } = useApp();
+  const { data: coins, loading, error, sample } = useMarketData('usd', 20, refreshKey);
+
+  const [holdings, setHoldings] = useState<Holding[]>(() => readHoldings<Holding>());
+  const [coinId, setCoinId] = useState('');
+  const [quantity, setQuantity] = useState('');
+  const [price, setPrice] = useState('');
+  const [errors, setErrors] = useState<FieldErrors>({});
+  const [announcement, setAnnouncement] = useState('');
+  const [removed, setRemoved] = useState<{ holding: Holding; index: number } | null>(null);
+
+  const quantityRef = useRef<HTMLInputElement | null>(null);
+  const priceRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    writeHoldings(holdings);
+  }, [holdings]);
+
+  // Nothing in this browser starts out as a holding: a pre-filled portfolio
+  // would be invented financial data, so the first run shows an empty state.
+  const selectedCoinId = coinId || coins[0]?.id || '';
+  const selectedCoin = coins.find((coin) => coin.id === selectedCoinId);
+
+  const rows = useMemo(() => {
+    const byCoin = new Map<string, { coinId: string; symbol: string; quantity: number; cost: number }>();
+
+    for (const holding of holdings) {
+      const entry = byCoin.get(holding.coinId) ?? { coinId: holding.coinId, symbol: holding.coinSymbol, quantity: 0, cost: 0 };
+      entry.quantity += holding.quantity;
+      entry.cost += holding.quantity * holding.buyPrice;
+      byCoin.set(holding.coinId, entry);
     }
-    const initial: Transaction[] = [
-      { id: '1', coinId: 'bitcoin', coinSymbol: 'btc', quantity: 0.45, buyPrice: 58000.00, timestamp: Date.now() - 604800000 },
-      { id: '2', coinId: 'ethereum', coinSymbol: 'eth', quantity: 3.20, buyPrice: 3100.00, timestamp: Date.now() - 259200000 }
-    ];
-    localStorage.setItem('nexus_ledger', JSON.stringify(initial));
-    return initial;
-  });
 
-  const [selectedCoinId, setSelectedCoinId] = useState('bitcoin');
-  const [quantityInput, setQuantityInput] = useState('');
-  const [priceInput, setPriceInput] = useState('');
-
-  const activeSelectedCoin = coins.find(c => c.id === selectedCoinId);
-
-  const saveLedger = (updated: Transaction[]) => {
-    setTransactions(updated);
-    localStorage.setItem('nexus_ledger', JSON.stringify(updated));
-  };
-
-  const addTransaction = (e: SyntheticEvent) => {
-    e.preventDefault();
-    const qty = parseFloat(quantityInput);
-    
-    const fallbackPrice = activeSelectedCoin ? activeSelectedCoin.current_price : 0;
-    const price = priceInput.trim() !== '' ? parseFloat(priceInput) : fallbackPrice;
-
-    if (isNaN(qty) || isNaN(price) || qty <= 0 || price <= 0) return;
-
-    // FIX: Invoke the external helper function to safely bypass the linter warnings
-    const newTx = generateTransactionObject({
-      coinId: selectedCoinId,
-      coinSymbol: activeSelectedCoin ? activeSelectedCoin.symbol : 'unknown',
-      quantity: qty,
-      buyPrice: price
+    return [...byCoin.values()].map((entry) => {
+      const live = coins.find((coin) => coin.id === entry.coinId);
+      const currentPrice = live?.current_price ?? entry.cost / (entry.quantity || 1);
+      const value = entry.quantity * currentPrice;
+      const averageBuy = entry.cost / (entry.quantity || 1);
+      return {
+        ...entry,
+        name: live?.name ?? entry.coinId,
+        currentPrice,
+        averageBuy,
+        value,
+        profit: value - entry.cost,
+        profitPercent: entry.cost === 0 ? 0 : ((value - entry.cost) / entry.cost) * 100,
+      };
     });
+  }, [holdings, coins]);
 
-    saveLedger([newTx, ...transactions]);
-    setQuantityInput('');
-    setPriceInput('');
+  const totals = useMemo(() => {
+    const value = rows.reduce((sum, row) => sum + row.value, 0);
+    const cost = rows.reduce((sum, row) => sum + row.cost, 0);
+    const profit = value - cost;
+    return { value, cost, profit, profitPercent: cost === 0 ? 0 : (profit / cost) * 100 };
+  }, [rows]);
+
+  const addHolding = (event: SyntheticEvent) => {
+    event.preventDefault();
+
+    const parsedQuantity = Number(quantity);
+    const parsedPrice = price.trim() === '' ? Number(selectedCoin?.current_price ?? 0) : Number(price);
+    const nextErrors: FieldErrors = {};
+
+    if (!selectedCoin) nextErrors.coin = 'Pick a coin first.';
+    if (!Number.isFinite(parsedQuantity) || parsedQuantity <= 0) nextErrors.quantity = 'Enter a quantity greater than zero.';
+    if (!Number.isFinite(parsedPrice) || parsedPrice <= 0) nextErrors.price = 'Enter a price above zero, or leave blank to use the current price.';
+
+    setErrors(nextErrors);
+
+    if (nextErrors.quantity) {
+      quantityRef.current?.focus();
+      return;
+    }
+    if (nextErrors.price || nextErrors.coin) {
+      priceRef.current?.focus();
+      return;
+    }
+    if (!selectedCoin) return;
+
+    const holding = buildHolding(selectedCoin.id, selectedCoin.symbol, parsedQuantity, parsedPrice);
+
+    setHoldings((current) => [holding, ...current]);
+    setQuantity('');
+    setPrice('');
+    setRemoved(null);
+    setAnnouncement(`Added ${formatQuantity(parsedQuantity)} ${selectedCoin.symbol.toUpperCase()} at ${formatCurrency(parsedPrice)}.`);
   };
 
-  const deleteTransaction = (id: string) => {
-    saveLedger(transactions.filter(t => t.id !== id));
+  const removeHolding = (holding: Holding) => {
+    const index = holdings.findIndex((entry) => entry.id === holding.id);
+    if (index === -1) return;
+    setHoldings((current) => current.filter((entry) => entry.id !== holding.id));
+    setRemoved({ holding, index });
+    setAnnouncement(`Removed one ${holding.coinSymbol.toUpperCase()} transaction.`);
   };
 
-  const { balancesList, totalCostValue, totalCurrentValue, totalProfitLoss, totalPercentChange } = useMemo(() => {
-    const portfolioBalances = transactions.reduce((acc, tx) => {
-      const currentCoin = coins.find(c => c.id === tx.coinId);
-      const currentPrice = currentCoin ? currentCoin.current_price : tx.buyPrice;
-      
-      if (!acc[tx.coinId]) {
-        acc[tx.coinId] = {
-          coinId: tx.coinId,
-          symbol: tx.coinSymbol,
-          quantity: 0,
-          totalCost: 0,
-          currentValue: 0,
-        };
-      }
-
-      acc[tx.coinId].quantity += tx.quantity;
-      acc[tx.coinId].totalCost += tx.quantity * tx.buyPrice;
-      acc[tx.coinId].currentValue += tx.quantity * currentPrice;
-
-      return acc;
-    }, {} as Record<string, { coinId: string; symbol: string; quantity: number; totalCost: number; currentValue: number }>);
-
-    const balancesList = Object.values(portfolioBalances);
-    const totalCostValue = balancesList.reduce((sum, b) => sum + b.totalCost, 0);
-    const totalCurrentValue = balancesList.reduce((sum, b) => sum + b.currentValue, 0);
-    const totalProfitLoss = totalCurrentValue - totalCostValue;
-    const totalPercentChange = totalCostValue > 0 ? (totalProfitLoss / totalCostValue) * 100 : 0;
-
-    return { balancesList, totalCostValue, totalCurrentValue, totalProfitLoss, totalPercentChange };
-  }, [transactions, coins]);
+  const undoRemove = () => {
+    if (!removed) return;
+    setHoldings((current) => {
+      const next = [...current];
+      next.splice(Math.min(removed.index, next.length), 0, removed.holding);
+      return next;
+    });
+    setAnnouncement('Transaction restored.');
+    setRemoved(null);
+  };
 
   return (
     <div className="space-y-6">
-      {/* Total Valuation Header */}
-      <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
-        <div className="rounded-xl border border-cyan-400/20 bg-gray-900/60 p-6 backdrop-blur">
-          <span className="font-mono text-xs text-gray-500">// TOTAL_COST_BASIS:</span>
-          <div className="mt-2 font-mono text-2xl font-bold text-white">
-            ${totalCostValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-          </div>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-balance text-2xl font-semibold tracking-tight text-ink">Portfolio</h1>
+          <p className="mt-1 text-sm text-muted">
+            Record what you bought to see its current value and profit or loss. Everything stays in this browser.
+          </p>
         </div>
-
-        <div className="rounded-xl border border-cyan-400/20 bg-gray-900/60 p-6 backdrop-blur">
-          <span className="font-mono text-xs text-gray-500">// CURRENT_VALUATION:</span>
-          <div className="mt-2 font-mono text-2xl font-bold text-cyan-400">
-            ${totalCurrentValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-cyan-400/20 bg-gray-900/60 p-6 backdrop-blur">
-          <span className="font-mono text-xs text-gray-500">// ACCRUED_DIFFERENTIAL:</span>
-          <div className={`mt-2 font-mono text-2xl font-bold ${totalProfitLoss >= 0 ? 'text-emerald-400' : 'text-fuchsia-500'}`}>
-            ${totalProfitLoss.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            <span className="text-xs ml-2">
-              ({totalProfitLoss >= 0 ? '+' : ''}{totalPercentChange.toFixed(2)}%)
-            </span>
-          </div>
-        </div>
+        {sample && <Badge tone="warn">Sample prices</Badge>}
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        {/* Holdings Summary List */}
-        <div className="lg:col-span-2 space-y-6">
-          <div className="rounded-xl border border-cyan-400/20 bg-gray-900/40 p-6 backdrop-blur">
-            <h3 className="font-mono text-xs text-gray-500 uppercase tracking-widest mb-4">// ASSET_BALANCES:</h3>
-            
-            {loading && balancesList.length === 0 ? (
-              <div className="text-center py-6 font-mono text-xs text-cyan-400">
-                // UPDATING_BALANCES_FROM_LEDGER...
-              </div>
-            ) : balancesList.length === 0 ? (
-              <div className="text-center py-6 font-mono text-xs text-gray-500">
-                // NO_ACTIVE_BALANCES_STORED
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left font-mono text-xs">
-                  <thead className="bg-gray-900/80 text-gray-500 border-b border-cyan-400/10">
-                    <tr>
-                      <th className="p-3">ASSET</th>
-                      <th className="p-3">TOTAL HELD</th>
-                      <th className="p-3 text-right">AVG BUY PRICE</th>
-                      <th className="p-3 text-right">CURRENT PRICE</th>
-                      <th className="p-3 text-right">TOTAL VALUE</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-800/40">
-                    {balancesList.map(b => {
-                      const avgBuy = b.totalCost / b.quantity;
-                      const activeCoin = coins.find(c => c.id === b.coinId);
-                      const currentPrice = activeCoin ? activeCoin.current_price : avgBuy;
-                      const isUp = currentPrice >= avgBuy;
+      <p role="status" className="sr-only">
+        {announcement}
+      </p>
 
-                      return (
-                        <tr key={b.coinId} className="hover:bg-cyan-400/5">
-                          <td className="p-3 font-bold text-white uppercase">{b.symbol}</td>
-                          <td className="p-3 text-gray-300">{b.quantity.toLocaleString(undefined, { maximumFractionDigits: 4 })}</td>
-                          <td className="p-3 text-right text-gray-400">${avgBuy.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                          <td className="p-3 text-right text-gray-400">${currentPrice.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                          <td className={`p-3 text-right font-bold ${isUp ? 'text-emerald-400' : 'text-fuchsia-500'}`}>
-                            ${b.currentValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          {/* Transaction Ledger Records */}
-          <div className="rounded-xl border border-cyan-400/20 bg-gray-900/40 p-6 backdrop-blur">
-            <h3 className="font-mono text-xs text-gray-500 uppercase tracking-widest mb-4">// TRANSACTION_LOG:</h3>
-            
-            {transactions.length === 0 ? (
-              <div className="text-center py-6 font-mono text-xs text-gray-500">
-                // EMPTY_LEDGER
-              </div>
-            ) : (
-              <div className="overflow-y-auto max-h-60 pr-2 space-y-3">
-                {transactions.map(tx => (
-                  <div key={tx.id} className="flex items-center justify-between border-b border-gray-800/60 pb-3 font-mono text-xs">
-                    <div>
-                      <div className="flex items-center space-x-2">
-                        <span className="font-bold text-white uppercase">{tx.coinSymbol}</span>
-                        <span className="text-gray-500">// BUY</span>
-                      </div>
-                      <div className="text-[10px] text-gray-500 mt-0.5">
-                        QTY: {tx.quantity} @ ${tx.buyPrice.toLocaleString()} ({new Date(tx.timestamp).toLocaleDateString()})
-                      </div>
-                    </div>
-                    <div className="flex items-center space-x-4">
-                      <span className="font-bold text-cyan-400">
-                        ${(tx.quantity * tx.buyPrice).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                      </span>
-                      <button
-                        onClick={() => deleteTransaction(tx.id)}
-                        className="text-fuchsia-500 hover:text-fuchsia-400 px-1 border border-transparent hover:border-fuchsia-500/20 hover:bg-fuchsia-500/10 rounded transition-all"
-                      >
-                        PURGE
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+      <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="rounded-xl border border-line bg-surface p-4">
+          <dt className="text-xs text-faint">Current value</dt>
+          <dd className="tabular mt-1 text-2xl font-semibold text-ink">{formatCurrency(totals.value)}</dd>
         </div>
+        <div className="rounded-xl border border-line bg-surface p-4">
+          <dt className="text-xs text-faint">Cost basis</dt>
+          <dd className="tabular mt-1 text-2xl font-semibold text-ink">{formatCurrency(totals.cost)}</dd>
+        </div>
+        <div className="rounded-xl border border-line bg-surface p-4">
+          <dt className="text-xs text-faint">Profit / loss</dt>
+          <dd className="mt-1 flex flex-wrap items-baseline gap-x-2">
+            <span className={`tabular text-2xl font-semibold ${totals.profit > 0 ? 'text-up' : totals.profit < 0 ? 'text-down' : 'text-ink'}`}>
+              {formatCurrency(totals.profit)}
+            </span>
+            {totals.cost > 0 && <ChangeValue value={totals.profitPercent} />}
+          </dd>
+        </div>
+      </dl>
 
-        {/* Transaction Creation Box */}
-        <div className="rounded-xl border border-cyan-400/20 bg-gray-900/60 p-6 backdrop-blur self-start">
-          <h3 className="font-mono text-xs text-gray-500 uppercase tracking-widest mb-6">// ADD_TRANSACTION:</h3>
-          
-          <form onSubmit={addTransaction} className="space-y-4 font-mono text-xs">
+      {removed && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line-strong bg-elevated px-3 py-2 text-sm">
+          <p className="min-w-0 text-ink">Removed one {removed.holding.coinSymbol.toUpperCase()} transaction.</p>
+          <Button size="sm" onClick={undoRemove}>
+            Undo
+          </Button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <section aria-labelledby="holdings-heading" className="lg:col-span-2">
+          <h2 id="holdings-heading" className="text-sm font-medium text-muted">
+            Holdings
+          </h2>
+
+          {rows.length === 0 ? (
+            <div className="mt-2 rounded-xl border border-dashed border-line-strong px-4 py-12 text-center">
+              <p className="text-sm font-medium text-ink">No holdings yet</p>
+              <p className="mx-auto mt-1 max-w-sm text-sm text-muted">
+                Add your first transaction in the form to track its value against live prices.
+              </p>
+              <Button className="mt-4" onClick={() => openTab('markets')}>
+                Browse markets
+              </Button>
+            </div>
+          ) : (
+            <div className="mt-2 overflow-x-auto rounded-xl border border-line bg-surface">
+              <table className="w-full min-w-[36rem] text-left text-sm">
+                <caption className="sr-only">Holdings with quantity, average buy price, current value and profit or loss</caption>
+                <thead>
+                  <tr className="border-b border-line text-xs uppercase tracking-wide text-faint">
+                    <th scope="col" className="py-3 pl-4 pr-2 font-medium">Coin</th>
+                    <th scope="col" className="px-2 py-3 text-right font-medium">Quantity</th>
+                    <th scope="col" className="px-2 py-3 text-right font-medium">Avg buy</th>
+                    <th scope="col" className="hidden px-2 py-3 text-right font-medium md:table-cell">Price</th>
+                    <th scope="col" className="px-2 py-3 text-right font-medium">Value</th>
+                    <th scope="col" className="py-3 pl-2 pr-4 text-right font-medium">P / L</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row) => (
+                    <tr key={row.coinId} className="border-b border-line/60 last:border-0">
+                      <th scope="row" className="py-2.5 pl-4 pr-2 font-normal">
+                        <span className="block truncate font-medium text-ink">{row.name}</span>
+                        <span className="block truncate text-xs uppercase text-faint">{row.symbol}</span>
+                      </th>
+                      <td className="tabular px-2 py-2.5 text-right text-muted">{formatQuantity(row.quantity)}</td>
+                      <td className="tabular px-2 py-2.5 text-right text-muted">{formatCurrency(row.averageBuy)}</td>
+                      <td className="tabular hidden px-2 py-2.5 text-right text-muted md:table-cell">{formatCurrency(row.currentPrice)}</td>
+                      <td className="tabular px-2 py-2.5 text-right text-ink">{formatCurrency(row.value)}</td>
+                      <td className="px-2 py-2.5 text-right">
+                        <span className={`tabular block text-sm font-medium ${row.profit > 0 ? 'text-up' : row.profit < 0 ? 'text-down' : 'text-muted'}`}>
+                          {formatCurrency(row.profit)}
+                        </span>
+                        <span className="tabular block text-xs text-faint">{formatPercent(row.profitPercent)}</span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="border-t border-line">
+                    <th scope="row" colSpan={4} className="py-3 pl-4 pr-2 text-left text-xs font-medium uppercase tracking-wide text-faint">
+                      Total
+                    </th>
+                    <td className="tabular px-2 py-3 text-right font-semibold text-ink">{formatCurrency(totals.value)}</td>
+                    <td className={`tabular px-2 py-3 pr-4 text-right font-semibold ${totals.profit > 0 ? 'text-up' : totals.profit < 0 ? 'text-down' : 'text-ink'}`}>
+                      {formatCurrency(totals.profit)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          )}
+
+          {error && (
+            <p role="status" className="mt-2 text-sm text-muted">
+              {error} Values use the sample prices.
+            </p>
+          )}
+        </section>
+
+        <section aria-labelledby="add-heading" className="rounded-xl border border-line bg-surface p-5">
+          <h2 id="add-heading" className="text-sm font-medium text-muted">
+            Add a transaction
+          </h2>
+
+          <form onSubmit={addHolding} noValidate className="mt-3 space-y-3">
             <div>
-              <label className="block text-gray-400 mb-1.5">CHOOSE_ASSET:</label>
+              <label htmlFor="holding-coin" className="block text-xs font-medium text-muted">
+                Coin
+              </label>
               <select
+                id="holding-coin"
+                name="coin"
                 value={selectedCoinId}
-                onChange={(e) => {
-                  setSelectedCoinId(e.target.value);
-                  setPriceInput(''); // Clear custom user entries when shifting selections
-                }}
-                className="w-full rounded border border-cyan-400/20 bg-gray-900 px-3 py-2 text-cyan-400 focus:border-cyan-400 focus:outline-none"
+                onChange={(event) => setCoinId(event.target.value)}
+                aria-invalid={errors.coin ? true : undefined}
+                aria-describedby={errors.coin ? 'holding-coin-error' : undefined}
+                className="mt-1 min-h-11 w-full rounded-lg border border-line-strong bg-surface px-3 text-sm text-ink"
               >
-                {coins.map(c => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.symbol.toUpperCase()})
+                {coins.length === 0 && <option value="">Loading coins…</option>}
+                {coins.map((coin) => (
+                  <option key={coin.id} value={coin.id}>
+                    {coin.name} ({coin.symbol.toUpperCase()})
                   </option>
                 ))}
               </select>
+              {errors.coin && (
+                <p id="holding-coin-error" className="mt-1 text-xs text-down">
+                  {errors.coin}
+                </p>
+              )}
             </div>
 
             <div>
-              <label className="block text-gray-400 mb-1.5">ASSET_QUANTITY:</label>
+              <label htmlFor="holding-quantity" className="block text-xs font-medium text-muted">
+                Quantity
+              </label>
               <input
+                ref={quantityRef}
+                id="holding-quantity"
+                name="quantity"
                 type="number"
+                inputMode="decimal"
                 step="any"
-                required
-                placeholder="0.00"
-                value={quantityInput}
-                onChange={(e) => setQuantityInput(e.target.value)}
-                className="w-full rounded border border-cyan-400/20 bg-gray-900 px-3 py-2 text-white focus:border-cyan-400 focus:outline-none"
+                min="0"
+                value={quantity}
+                onChange={(event) => setQuantity(event.target.value)}
+                placeholder="0.5"
+                autoComplete="off"
+                aria-invalid={errors.quantity ? true : undefined}
+                aria-describedby={errors.quantity ? 'holding-quantity-error' : undefined}
+                className="mt-1 min-h-11 w-full rounded-lg border border-line-strong bg-surface px-3 text-sm text-ink placeholder:text-faint"
               />
+              {errors.quantity && (
+                <p id="holding-quantity-error" className="mt-1 text-xs text-down">
+                  {errors.quantity}
+                </p>
+              )}
             </div>
 
             <div>
-              <label className="block text-gray-400 mb-1.5">ENTRY_PRICE (USD):</label>
+              <label htmlFor="holding-price" className="block text-xs font-medium text-muted">
+                Buy price (USD)
+              </label>
               <input
+                ref={priceRef}
+                id="holding-price"
+                name="price"
                 type="number"
+                inputMode="decimal"
                 step="any"
-                placeholder={activeSelectedCoin ? activeSelectedCoin.current_price.toString() : "0.00"}
-                value={priceInput}
-                onChange={(e) => setPriceInput(e.target.value)}
-                className="w-full rounded border border-cyan-400/20 bg-gray-900 px-3 py-2 text-white focus:border-cyan-400 focus:outline-none"
+                min="0"
+                value={price}
+                onChange={(event) => setPrice(event.target.value)}
+                placeholder={selectedCoin ? (loading ? 'Loading…' : formatCurrency(selectedCoin.current_price)) : '0.00'}
+                autoComplete="off"
+                aria-invalid={errors.price ? true : undefined}
+                aria-describedby={errors.price ? 'holding-price-error' : 'holding-price-hint'}
+                className="mt-1 min-h-11 w-full rounded-lg border border-line-strong bg-surface px-3 text-sm text-ink placeholder:text-faint"
               />
+              <p id="holding-price-hint" className="mt-1 text-xs text-faint">
+                Leave blank to use the current price.
+              </p>
+              {errors.price && (
+                <p id="holding-price-error" className="mt-1 text-xs text-down">
+                  {errors.price}
+                </p>
+              )}
             </div>
 
-            <button
-              type="submit"
-              className="w-full rounded border border-cyan-400 bg-cyan-400/10 py-3 font-bold text-cyan-400 hover:bg-cyan-400/20 transition-all drop-shadow-[0_0_8px_rgba(34,211,238,0.2)]"
-            >
-              COMMIT_TRANSACTION
-            </button>
+            <Button type="submit" variant="primary" block>
+              Add transaction
+            </Button>
           </form>
-        </div>
+        </section>
       </div>
+
+      <section aria-labelledby="transactions-heading">
+        <h2 id="transactions-heading" className="text-sm font-medium text-muted">
+          Transactions
+        </h2>
+
+        {holdings.length === 0 ? (
+          <p className="mt-2 rounded-xl border border-line bg-surface px-4 py-8 text-center text-sm text-muted">
+            Nothing recorded yet.
+          </p>
+        ) : (
+          <ul className="mt-2 divide-y divide-line rounded-xl border border-line bg-surface">
+            {holdings.map((holding) => (
+              <li key={holding.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0">
+                  <p className="text-sm text-ink">
+                    <span className="font-medium uppercase">{holding.coinSymbol}</span> · {formatQuantity(holding.quantity)} at{' '}
+                    {formatCurrency(holding.buyPrice)}
+                  </p>
+                  <p className="text-xs text-faint">{formatDateTime(holding.timestamp)}</p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="tabular text-sm text-muted">{formatCurrency(holding.quantity * holding.buyPrice)}</span>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() => removeHolding(holding)}
+                    aria-label={`Remove ${holding.coinSymbol.toUpperCase()} transaction from ${formatDateTime(holding.timestamp)}`}
+                  >
+                    Remove
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }

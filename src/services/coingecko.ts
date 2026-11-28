@@ -1,212 +1,170 @@
-import { type CoinMarketData, type CoinDetailData, MOCK_MARKETS, MOCK_DETAILS } from '../utils/mockData';
-
-// Vite exposes env configurations inside import.meta.env
-const BASE_URL = '/api';
-// const API_KEY = import.meta.env.VITE_API_KEY;
-
-const headers = {
-  "Accept": "application/json"
-};
-
-export interface CoinSearchMatch {
-  id: string;
-  name: string;
-  symbol: string;
-  market_cap_rank?: number | null;
-  thumb?: string;
-  large?: string;
-}
-
-export interface SearchCoinsResponse {
-  coins: CoinSearchMatch[];
-}
-
-export interface ChartDataResponse {
-  prices: [number, number][];
-}
-
-let statusCallback: ((status: number | 'MOCK') => void) | null = null;
-export const registerStatusCallback = (cb: (status: number | 'MOCK') => void) => {
-  statusCallback = cb;
-};
-
-const updateStatus = (status: number | 'MOCK') => {
-  if (statusCallback) {
-    statusCallback(status);
-  }
-};
-
-// Caching structure definitions
-interface CacheEntry<T> {
-  data: T;
-  expiry: number;
-}
-
-const cache = new Map<string, CacheEntry<unknown>>();
-const CACHE_TTL_MS = 45000; // 45-second Cache Time-to-Live (TTL)
+import type { ChartPoint, CoinDetailData, CoinMarketData, FeedStatus } from '../types';
+import { SAMPLE_MARKETS, sampleDetailFor, sampleSeries } from '../utils/sampleData';
 
 /**
- * Executes or resolves fetch requests through a local cache barrier
+ * Thin client over the CoinGecko proxy in `api/coingecko.ts`.
+ *
+ * Every request either returns live rows or throws a `FeedError` that carries a
+ * clearly-labelled sample payload. Callers that use the fallback are responsible
+ * for labelling it in the UI; the service never pretends a sample is live.
  */
-async function fetchWithCache<T>(url: string, mockFallback: T): Promise<T> {
-  const now = Date.now();
-  const cached = cache.get(url);
 
-  if (cached && cached.expiry > now) {
-    updateStatus(200);
-    // FIX: Assert the retrieved data matches the expected generic type T
-    return cached.data as T;
+const BASE_URL = '/api';
+const CACHE_TTL_MS = 45_000;
+
+type CacheEntry = { at: number; data: unknown };
+
+export class FeedError<T> extends Error {
+  readonly fallback: T;
+  readonly status: number | null;
+
+  constructor(message: string, options: { fallback: T; status?: number | null }) {
+    super(message);
+    this.name = 'FeedError';
+    this.fallback = options.fallback;
+    this.status = options.status ?? null;
   }
+}
 
+let statusListener: ((status: FeedStatus) => void) | null = null;
+
+/** The provider subscribes here so the whole app shares one feed status. */
+export function registerStatusCallback(listener: ((status: FeedStatus) => void) | null): void {
+  statusListener = listener;
+}
+
+function report(status: FeedStatus): void {
+  statusListener?.(status);
+}
+
+const cache = new Map<string, CacheEntry>();
+
+function cacheGet<T>(key: string): T | null {
+  const entry = cache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.at > CACHE_TTL_MS) {
+    cache.delete(key);
+    return null;
+  }
+  return entry.data as T;
+}
+
+function cacheSet(key: string, data: unknown): void {
+  cache.set(key, { at: Date.now(), data });
+}
+
+async function request<T>(path: string, sample: T): Promise<T> {
+  const cached = cacheGet<T>(path);
+  if (cached !== null) return cached;
+
+  let response: Response;
   try {
-    const response = await fetch(url, { headers });
-    
-    if (!response.ok) {
-      updateStatus(response.status);
-      throw new Error(`HTTP error! status: ${response.status}`);
-    }
-
-    const data = await response.json();
-    cache.set(url, {
-      data,
-      expiry: now + CACHE_TTL_MS
-    });
-
-    updateStatus(200);
-    return data as T;
-  } catch (error) {
-    console.warn(`FETCH ERROR on ${url}. Reverting to local fallback core.`, error);
-    updateStatus('MOCK');
-    return mockFallback;
+    response = await fetch(`${BASE_URL}${path}`, { headers: { accept: 'application/json' } });
+  } catch {
+    report({ state: 'sample', code: null, at: Date.now() });
+    throw new FeedError('Could not reach the price service.', { fallback: sample, status: null });
   }
+
+  if (!response.ok) {
+    report({ state: 'sample', code: response.status, at: Date.now() });
+    const hint = response.status === 429 ? 'Rate limited by CoinGecko — try again in a minute.' : 'The price service returned an error.';
+    throw new FeedError(hint, { fallback: sample, status: response.status });
+  }
+
+  let payload: T;
+  try {
+    payload = (await response.json()) as T;
+  } catch {
+    report({ state: 'sample', code: response.status, at: Date.now() });
+    throw new FeedError('The price service returned an unreadable response.', { fallback: sample, status: response.status });
+  }
+
+  cacheSet(path, payload);
+  report({ state: 'live', code: response.status, at: Date.now() });
+  return payload;
+}
+
+/** Normalises a row from the proxy so a missing field cannot produce NaN in the UI. */
+function toCoinMarketData(row: CoinMarketData): CoinMarketData {
+  return {
+    id: String(row.id ?? ''),
+    symbol: String(row.symbol ?? ''),
+    name: String(row.name ?? ''),
+    image: String(row.image ?? ''),
+    current_price: Number(row.current_price ?? 0),
+    market_cap: Number(row.market_cap ?? 0),
+    market_cap_rank: typeof row.market_cap_rank === 'number' ? row.market_cap_rank : undefined,
+    total_volume: typeof row.total_volume === 'number' ? row.total_volume : undefined,
+    price_change_percentage_24h: Number(row.price_change_percentage_24h ?? 0),
+    sparkline_in_7d:
+      row.sparkline_in_7d && typeof row.sparkline_in_7d === 'object' && Array.isArray(row.sparkline_in_7d.price)
+        ? { price: row.sparkline_in_7d.price.map(Number) }
+        : undefined,
+  };
 }
 
 export const coingeckoService = {
-  /**
-   * Retrieves active node arrays from CoinGecko Markets endpoint.
-   */
-  async getMarketData(vsCurrency = 'usd', perPage = 20): Promise<CoinMarketData[]> {
-    const url = `${BASE_URL}/coins/markets?vs_currency=${vsCurrency}&order=market_cap_desc&per_page=${perPage}&page=1&sparkline=true`;
-    return fetchWithCache<CoinMarketData[]>(url, MOCK_MARKETS);
+  async getMarketData(vsCurrency = 'usd', limit = 20): Promise<CoinMarketData[]> {
+    const rows = await request<CoinMarketData[]>(
+      `/coins/markets?vs_currency=${vsCurrency}&order=market_cap_desc&per_page=${limit}&page=1&sparkline=true&price_change_percentage=24h`,
+      SAMPLE_MARKETS,
+    );
+    return rows.map(toCoinMarketData);
   },
 
-  /**
-   * Resolves specific lists of coin IDs to fetch full market telemetry.
-   */
-  async getMarketDataByIds(ids: string[], vsCurrency = 'usd'): Promise<CoinMarketData[]> {
+  async getMarketDataByIds(ids: string[]): Promise<CoinMarketData[]> {
     if (ids.length === 0) return [];
-    const url = `${BASE_URL}/coins/markets?vs_currency=${vsCurrency}&ids=${ids.join(',')}&order=market_cap_desc&sparkline=true`;
-    const fallback = MOCK_MARKETS.filter(coin => ids.includes(coin.id));
-    return fetchWithCache<CoinMarketData[]>(url, fallback);
+    const fallback = SAMPLE_MARKETS.filter((coin) => ids.includes(coin.id));
+    const rows = await request<CoinMarketData[]>(
+      `/coins/markets?vs_currency=usd&ids=${ids.map(encodeURIComponent).join(',')}&order=market_cap_desc&sparkline=true&price_change_percentage=24h`,
+      fallback,
+    );
+    return rows.map(toCoinMarketData);
   },
 
-  /**
-   * Resolve and search coin structures from dynamic user terms.
-   */
-async searchCoins(query: string): Promise<SearchCoinsResponse> {
-    const url = `${BASE_URL}/search?query=${encodeURIComponent(query)}`;
-    
+  async searchCoins(query: string): Promise<{ id: string; name: string; symbol: string }[]> {
+    const payload = await request<{ coins?: { id: string; name: string; symbol: string }[] }>(
+      `/search?query=${encodeURIComponent(query)}`,
+      {
+        coins: SAMPLE_MARKETS.filter(
+          (coin) =>
+            coin.name.toLowerCase().includes(query.toLowerCase()) ||
+            coin.symbol.toLowerCase().includes(query.toLowerCase()),
+        ).map((coin) => ({ id: coin.id, name: coin.name, symbol: coin.symbol })),
+      },
+    );
+    return payload.coins ?? [];
+  },
+
+  async getCoinDetail(coinId: string): Promise<CoinDetailData> {
+    return request<CoinDetailData>(
+      `/coins/${encodeURIComponent(coinId)}?localization=false&tickers=false&community_data=false&developer_data=false&sparkline=false`,
+      sampleDetailFor(coinId),
+    );
+  },
+
+  async getMarketChart(coinId: string, days = 7): Promise<ChartPoint[]> {
+    // The fallback has to be the point list itself: callers put it straight into
+    // state, so handing them the `{ prices }` wrapper would break the chart.
+    const sample = sampleSeries(coinId, days);
+
+    let payload: { prices?: ChartPoint[] };
     try {
-      const now = Date.now();
-      const cached = cache.get(url);
-      if (cached && cached.expiry > now) {
-        updateStatus(200);
-        // FIX: Assert to SearchCoinsResponse
-        return cached.data as SearchCoinsResponse;
-      }
-
-
-      const response = await fetch(url, { headers });
-      if (!response.ok) {
-        updateStatus(response.status);
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-
-      const data = await response.json();
-      cache.set(url, { data, expiry: now + CACHE_TTL_MS });
-      updateStatus(200);
-      return data;
-    } catch (error) {
-      console.error("SEARCH ERROR: Reverting to local matches.", error);
-      updateStatus('MOCK');
-      const lower = query.toLowerCase();
-      const filtered = MOCK_MARKETS.filter(
-        c => c.name.toLowerCase().includes(lower) || c.symbol.toLowerCase().includes(lower)
+      payload = await request<{ prices?: ChartPoint[] }>(
+        `/coins/${encodeURIComponent(coinId)}/market_chart?vs_currency=usd&days=${days}`,
+        { prices: sample },
       );
-      return { coins: filtered };
+    } catch (failure) {
+      if (failure instanceof FeedError) {
+        throw new FeedError(failure.message, { fallback: sample, status: failure.status });
+      }
+      throw failure;
     }
-  },
 
-  /**
-   * Resolve details of specific isolated coin entities.
-   */
-  async getCoinDetail(id: string): Promise<CoinDetailData> {
-    const url = `${BASE_URL}/coins/${id}?localization=false&tickers=false&community_data=false&developer_data=false`;
-    const fallback = MOCK_DETAILS[id] || {
-      id,
-      symbol: "unknown",
-      name: id.toUpperCase(),
-      description: { en: "Dynamic offline payload structure generated. Real-time data feed failed to load." },
-      image: { large: "https://assets.coingecko.com/coins/images/1/large/bitcoin.png" },
-      market_data: {
-        current_price: { usd: 0 },
-        market_cap: { usd: 0 },
-        total_volume: { usd: 0 },
-        high_24h: { usd: 0 },
-        low_24h: { usd: 0 },
-        price_change_percentage_24h: 0
-      }
-    };
-    return fetchWithCache<CoinDetailData>(url, fallback);
-  },
-
-  /**
-   * Resolve market charting historical telemetry.
-   */
-async getMarketChart(id: string, days = 7): Promise<ChartDataResponse> {
-    const url = `${BASE_URL}/coins/${id}/market_chart?vs_currency=usd&days=${days}`;
-    
-    try {
-      const now = Date.now();
-      const cached = cache.get(url);
-      if (cached && cached.expiry > now) {
-        updateStatus(200);
-        // FIX: Assert to ChartDataResponse
-        return cached.data as ChartDataResponse;
-      }
-
-      const response = await fetch(url, { headers });
-      if (!response.ok) {
-        updateStatus(response.status);
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-
-      const data = await response.json();
-      cache.set(url, { data, expiry: now + CACHE_TTL_MS });
-      updateStatus(200);
-      return data;
-    } catch (error) {
-      console.warn(`CHART ERROR: Trend query failed for ${id}. Simulating offline telemetry.`, error);
-      updateStatus('MOCK');
-      
-      const prices: [number, number][] = [];
-      const now = Date.now();
-      const steps = days === 1 ? 24 : days === 7 ? 168 : 720;
-      const intervalMs = (days * 24 * 60 * 60 * 1000) / steps;
-      
-      let basePrice = 100;
-      if (id === 'bitcoin') basePrice = 64173;
-      if (id === 'ethereum') basePrice = 3482;
-      if (id === 'solana') basePrice = 142;
-      if (id === 'cardano') basePrice = 0.385;
-
-      for (let i = steps; i >= 0; i--) {
-        const timestamp = now - (i * intervalMs);
-        const noise = (Math.random() - 0.49) * 0.015; 
-        basePrice = basePrice * (1 + noise);
-        prices.push([timestamp, basePrice]);
-      }
-      return { prices };
+    const prices = payload.prices ?? [];
+    if (prices.length === 0) {
+      throw new FeedError('No chart data came back for this coin.', { fallback: sample, status: null });
     }
-  }
+    return prices;
+  },
 };

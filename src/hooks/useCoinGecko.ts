@@ -1,98 +1,190 @@
-import { useState, useEffect } from 'react';
-import { coingeckoService } from '../services/coingecko';
-import type { CoinMarketData, CoinDetailData } from '../utils/mockData';
+import { useCallback, useEffect, useState } from 'react';
+import { coingeckoService, FeedError } from '../services/coingecko';
+import type { ChartPoint, CoinDetailData, CoinMarketData } from '../types';
 
-export function useMarketData(vsCurrency = 'usd', limit = 10) {
+/**
+ * Data hooks.
+ *
+ * Each hook reports `sample: true` when the values on screen came from the
+ * fallback payload rather than a successful response — components use it to show
+ * the "Sample data" label, so a failed request can never look like live prices.
+ *
+ * `refreshKey` is the app-wide refresh counter from AppProvider: bumping it
+ * re-runs every mounted request, which is what the Retry and Refresh buttons do.
+ */
+
+function messageFor(error: unknown, fallbackMessage: string): string {
+  if (error instanceof FeedError) return error.message;
+  if (error instanceof Error) return error.message;
+  return fallbackMessage;
+}
+
+export function useMarketData(vsCurrency = 'usd', limit = 20, refreshKey = 0) {
   const [data, setData] = useState<CoinMarketData[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
-  const refetch = async () => {
-    setLoading(true);
-    try {
-      const result = await coingeckoService.getMarketData(vsCurrency, limit);
-      setData(result);
-      setError(null);
-    } catch (err: any) {
-      setError(err.message || "Failed to fetch telemetry streams.");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const [sample, setSample] = useState(false);
 
   useEffect(() => {
-    refetch();
+    let active = true;
+
+    coingeckoService.getMarketData(vsCurrency, limit).then(
+      (result) => {
+        if (!active) return;
+        setData(result);
+        setError(null);
+        setSample(false);
+        setLoading(false);
+      },
+      (failure: unknown) => {
+        if (!active) return;
+        if (failure instanceof FeedError) {
+          setData(failure.fallback as CoinMarketData[]);
+          setSample(true);
+        }
+        setError(messageFor(failure, 'Could not load market data.'));
+        setLoading(false);
+      },
+    );
+
+    return () => {
+      active = false;
+    };
+  }, [vsCurrency, limit, refreshKey]);
+
+  const refetch = useCallback(() => {
+    setLoading(true);
+    coingeckoService.getMarketData(vsCurrency, limit).then(
+      (result) => {
+        setData(result);
+        setError(null);
+        setSample(false);
+        setLoading(false);
+      },
+      (failure: unknown) => {
+        if (failure instanceof FeedError) {
+          setData(failure.fallback as CoinMarketData[]);
+          setSample(true);
+        }
+        setError(messageFor(failure, 'Could not load market data.'));
+        setLoading(false);
+      },
+    );
   }, [vsCurrency, limit]);
 
-  return { data, loading, error, refetch };
+  return { data, loading, error, sample, refetch };
 }
 
-export function useCoinDetail(id: string | null) {
+export function useMarketDataByIds(ids: string[], refreshKey = 0) {
+  const [data, setData] = useState<CoinMarketData[]>([]);
+  const [loading, setLoading] = useState(ids.length > 0);
+  const [error, setError] = useState<string | null>(null);
+  const [sample, setSample] = useState(false);
+  const idKey = ids.join(',');
+  const isEmpty = idKey === '';
+
+  useEffect(() => {
+    if (isEmpty) return;
+
+    let active = true;
+    coingeckoService.getMarketDataByIds(idKey.split(',')).then(
+      (result) => {
+        if (!active) return;
+        setData(result);
+        setError(null);
+        setSample(false);
+        setLoading(false);
+      },
+      (failure: unknown) => {
+        if (!active) return;
+        if (failure instanceof FeedError) {
+          setData(failure.fallback as CoinMarketData[]);
+          setSample(true);
+        }
+        setError(messageFor(failure, 'Could not load these coins.'));
+        setLoading(false);
+      },
+    );
+
+    return () => {
+      active = false;
+    };
+  }, [idKey, isEmpty, refreshKey]);
+
+  if (isEmpty) return { data: [], loading: false, error: null, sample: false };
+  return { data, loading, error, sample };
+}
+
+export function useCoinDetail(coinId: string | null, refreshKey = 0) {
   const [data, setData] = useState<CoinDetailData | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(coinId !== null);
   const [error, setError] = useState<string | null>(null);
+  const [sample, setSample] = useState(false);
 
   useEffect(() => {
-    if (!id) return;
-    const coinId = id;
+    if (!coinId) return;
     let active = true;
 
-    async function load() {
-      setLoading(true);
-      try {
-        const result = await coingeckoService.getCoinDetail(coinId);
-        if (active) {
-          setData(result);
-          setError(null);
+    coingeckoService.getCoinDetail(coinId).then(
+      (result) => {
+        if (!active) return;
+        setData(result);
+        setError(null);
+        setSample(false);
+        setLoading(false);
+      },
+      (failure: unknown) => {
+        if (!active) return;
+        if (failure instanceof FeedError) {
+          setData(failure.fallback as CoinDetailData);
+          setSample(true);
         }
-      } catch (err: any) {
-        if (active) setError(err.message || "Could not query specific subnode details.");
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-
-    load();
+        setError(messageFor(failure, 'Could not load this coin.'));
+        setLoading(false);
+      },
+    );
 
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [coinId, refreshKey]);
 
-  return { data, loading, error };
+  return { data, loading, error, sample };
 }
 
-export function useCoinChart(id: string | null, days = 7) {
-  const [prices, setPrices] = useState<[number, number][]>([]);
-  const [loading, setLoading] = useState(false);
+export function useCoinChart(coinId: string | null, days: number, refreshKey = 0) {
+  const [prices, setPrices] = useState<ChartPoint[]>([]);
+  const [loading, setLoading] = useState(coinId !== null);
   const [error, setError] = useState<string | null>(null);
+  const [sample, setSample] = useState(false);
 
   useEffect(() => {
-    if (!id) return;
-    const coinId = id;
+    if (!coinId) return;
     let active = true;
 
-    async function load() {
-      setLoading(true);
-      try {
-        const result = await coingeckoService.getMarketChart(coinId, days);
-        if (active) {
-          setPrices(result.prices);
-          setError(null);
+    coingeckoService.getMarketChart(coinId, days).then(
+      (result) => {
+        if (!active) return;
+        setPrices(result);
+        setError(null);
+        setSample(false);
+        setLoading(false);
+      },
+      (failure: unknown) => {
+        if (!active) return;
+        if (failure instanceof FeedError) {
+          setPrices(failure.fallback as ChartPoint[]);
+          setSample(true);
         }
-      } catch (err: any) {
-        if (active) setError(err.message || "Failed to parse historical telemetry charts.");
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-
-    load();
+        setError(messageFor(failure, 'Could not load the chart.'));
+        setLoading(false);
+      },
+    );
 
     return () => {
       active = false;
     };
-  }, [id, days]);
+  }, [coinId, days, refreshKey]);
 
-  return { prices, loading, error };
+  return { prices, loading, error, sample };
 }

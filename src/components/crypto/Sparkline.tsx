@@ -1,37 +1,32 @@
-
-interface SparklineProps {
-  prices?: number[];
-  color?: string;
-}
-
-export default function Sparkline({ prices, color }: SparklineProps) {
-  if (!prices || prices.length < 2) return null;
-
-  const min = Math.min(...prices);
-  const max = Math.max(...prices);
-  const range = max - min || 1;
+/** Seven-day trend glyph. Purely decorative: the same change is printed as text. */
+export default function Sparkline({ prices, up, className = '' }: { prices: number[]; up: boolean; className?: string }) {
+  if (prices.length < 2) {
+    return <div className={`h-10 rounded bg-elevated/60 ${className}`} aria-hidden="true" />;
+  }
 
   const width = 120;
   const height = 40;
-  const padding = 2;
-
-  const points = prices.map((price, i) => {
-    const x = (i / (prices.length - 1)) * (width - padding * 2) + padding;
-    const y = height - ((price - min) / range) * (height - padding * 2) - padding;
-    return `${x},${y}`;
-  }).join(' ');
-
-  const strokeColor = color || (prices[prices.length - 1] >= prices[0] ? '#10b981' : '#f43f5e');
+  const min = Math.min(...prices);
+  const max = Math.max(...prices);
+  const range = max - min || 1;
+  const points = prices
+    .map((price, index) => {
+      const x = (index / (prices.length - 1)) * width;
+      const y = height - ((price - min) / range) * (height - 2) - 1;
+      return `${x.toFixed(2)},${y.toFixed(2)}`;
+    })
+    .join(' ');
 
   return (
-    <svg width={width} height={height} className="overflow-visible">
+    <svg aria-hidden="true" viewBox={`0 0 ${width} ${height}`} className={`h-10 w-full ${className}`} preserveAspectRatio="none" focusable="false">
       <polyline
-        fill="none"
-        stroke={strokeColor}
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
         points={points}
+        fill="none"
+        stroke={up ? 'var(--color-up)' : 'var(--color-down)'}
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        vectorEffect="non-scaling-stroke"
       />
     </svg>
   );

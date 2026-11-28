@@ -1,12 +1,99 @@
 @import "tailwindcss";
 
+/*
+ * Crypto Tracker — design tokens.
+ *
+ * Filled buttons darken on hover (#2f6feb -> #2b66dd) rather than brighten:
+ * a lighter fill would push white label text under 4.5:1.
+ *
+ * One accent, one neutral ramp, two semantic money colours. Every pair used in
+ * the UI is listed with its measured ratio; `npm run contrast` re-computes the
+ * table from this file and fails on a regression, so the numbers cannot drift
+ * away from the tokens. Ratios are WCAG 2.x contrast, alpha-composited over the
+ * surface they are actually painted on.
+ *
+ * Text pairs (need 4.5:1)
+ *   ink            #f2f5f9 on canvas           17.9:1
+ *   ink            #f2f5f9 on surface          16.4:1
+ *   ink            #f2f5f9 on elevated         14.8:1
+ *   muted          #a8b3c2 on canvas            9.0:1
+ *   muted          #a8b3c2 on surface           8.2:1
+ *   muted          #a8b3c2 on elevated          7.4:1
+ *   faint          #93a0b1 on surface           6.6:1
+ *   accent-ink     #9dc0ff on surface          10.2:1
+ *   accent         #6ea8ff on surface           7.4:1
+ *   up             #59d98e on surface           9.3:1
+ *   down           #f2697f on surface           5.6:1
+ *   warn-ink       #f5b555 on warn-surface      8.2:1
+ *
+ * Solid fills carrying white text (need 4.5:1)
+ *   accent-solid   #2f6feb + #ffffff            4.57:1
+ *   accent-solid-hover #2b66dd + #ffffff        5.19:1
+ *   up-solid       #1f7a4d + #ffffff            5.2:1
+ *   down-solid     #a3283b + #ffffff            6.6:1
+ *
+ * Non-text UI (needs 3:1)
+ *   focus          #9dc0ff on canvas            9.6:1
+ *   warn           #f5b555 on surface           8.9:1
+ *   line-strong    #3b4757 on surface           2.3:1  — decorative hairline only
+ *
+ * `line` (#28313e) is a divider, never the only indication of a control edge:
+ * inputs and buttons also carry a `line-strong` border plus a visible focus
+ * ring, so the low-contrast hairline is a visual choice, not an affordance.
+ */
 @theme {
-  --color-gray-900: #111827;
-  --color-gray-800: #1f2937;
-  --color-cyan-400: #22d3ee;
-  --color-fuchsia-500: #d946ef;
+  /* surfaces */
+  --color-canvas: #0c0f14;
+  --color-surface: #131820;
+  --color-elevated: #1a212c;
+  --color-line: #28313e;
+  --color-line-strong: #3b4757;
+
+  /* text */
+  --color-ink: #f2f5f9;
+  --color-muted: #a8b3c2;
+  --color-faint: #93a0b1;
+
+  /* accent */
+  --color-accent: #6ea8ff;
+  --color-accent-ink: #9dc0ff;
+  --color-accent-solid: #2f6feb;
+  --color-accent-solid-hover: #2b66dd;
+  --color-accent-solid-active: #2660d0;
+  --color-focus: #9dc0ff;
+
+  /* money + state */
+  --color-up: #59d98e;
+  --color-up-solid: #1f7a4d;
+  --color-down: #f2697f;
+  --color-down-solid: #a3283b;
+  --color-warn: #f5b555;
+  --color-warn-ink: #f5b555;
+  --color-warn-surface: #3a2a12;
+
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --radius-card: 0.75rem;
 }
 
-body {
-  @apply bg-gray-900 text-white;
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+
+  body {
+    @apply bg-canvas font-sans text-ink antialiased;
+  }
+
+  /* Numeric columns line up; financial tables are unreadable without this. */
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
 }

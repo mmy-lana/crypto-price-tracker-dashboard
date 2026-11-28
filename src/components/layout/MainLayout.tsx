@@ -1,26 +1,33 @@
+import { useApp } from '../../hooks/useApps';
 import Sidebar from './Sidebar';
 import Topbar from './Topbar';
-import { useApp } from '../../hooks/useApps';
-import Dashboard from '../../views/Dashboard';
+import FeedNotice from './FeedNotice';
+import Markets from '../../views/Markets';
+import Watchlist from '../../views/Watchlist';
 import CoinDetail from '../../views/CoinDetail';
 import Portfolio from '../../views/Portfolio';
 
 export default function MainLayout() {
-  const { activeTab } = useApp();
+  const { activeTab, activeCoinId } = useApp();
 
   return (
-    <div className="flex min-h-screen bg-gray-900 text-white selection:bg-cyan-400 selection:text-black">
-      {/* Global Navigation Shell */}
+    <div className="min-h-screen bg-canvas">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-accent-solid focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-white"
+      >
+        Skip to content
+      </a>
+
       <Sidebar />
 
-      {/* Main Workspace Frame */}
-      <div className="flex flex-1 flex-col md:pl-64">
+      <div className="md:pl-60">
         <Topbar />
-
-        {/* Content Area viewport */}
-        <main className="flex-1 p-6 md:p-8">
-          {activeTab === 'dashboard' && <Dashboard />}
-          {activeTab === 'coin-detail' && <CoinDetail />}
+        <FeedNotice />
+        <main id="main-content" className="mx-auto w-full max-w-[1200px] px-4 py-6 md:px-8 md:py-8">
+          {activeTab === 'markets' && <Markets />}
+          {activeTab === 'watchlist' && <Watchlist />}
+          {activeTab === 'coin-detail' && activeCoinId && <CoinDetail />}
           {activeTab === 'portfolio' && <Portfolio />}
         </main>
       </div>

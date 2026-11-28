@@ -1,162 +1,157 @@
 import { useState } from 'react';
 import { useApp } from '../hooks/useApps';
-import { useCoinDetail, useCoinChart } from '../hooks/useCoinGecko';
+import { useCoinChart, useCoinDetail } from '../hooks/useCoinGecko';
+import { formatCompactCurrency, formatCurrency } from '../utils/format';
+import Button from '../components/ui/Button';
+import Badge from '../components/ui/Badge';
+import ChangeValue from '../components/ui/ChangeValue';
 import PriceChart from '../components/crypto/PriceChart';
 
-function extractSafeDescriptionText(htmlString: string): string {
-  if (!htmlString) return 'No description log stored for this asset.';
-  // Strips tags cleanly and decodes basic entities safely
-  return htmlString
-    .replace(/<[^>]*>?/gm, '')
+function plainText(html: string): string {
+  return html
+    .replace(/<[^>]*>/g, ' ')
     .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
     .replace(/&amp;/g, '&')
-    .replace(/&#39;/g, "'");
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export default function CoinDetail() {
-  const { activeCoinId, setActiveTab, watchlist, toggleWatchlist } = useApp();
+  const { activeCoinId, openTab, watchlist, toggleWatchlist, refreshKey, requestRefresh, hrefFor } = useApp();
   const [days, setDays] = useState(7);
+  const [showFullDescription, setShowFullDescription] = useState(false);
 
-  const { data: coin, loading: detailLoading, error: detailError } = useCoinDetail(activeCoinId);
-  const { prices, loading: chartLoading } = useCoinChart(activeCoinId, days);
+  const { data: coin, loading, error, sample } = useCoinDetail(activeCoinId, refreshKey);
+  const chart = useCoinChart(activeCoinId, days, refreshKey);
 
-  if (detailLoading) {
+  if (loading && !coin) {
     return (
-      <div className="flex h-96 items-center justify-center font-mono text-sm text-cyan-400">
-        <span className="animate-pulse">// LOADING_METRIC_MODULE...</span>
+      <p role="status" className="rounded-xl border border-line bg-surface px-4 py-12 text-center text-sm text-muted">
+        Loading coin…
+      </p>
+    );
+  }
+
+  if (!coin) {
+    return (
+      <div className="rounded-xl border border-line bg-surface px-4 py-12 text-center">
+        <h1 className="text-lg font-semibold text-ink">This coin could not be loaded</h1>
+        <p className="mx-auto mt-1 max-w-md text-sm text-muted">
+          {error ?? 'The price feed did not return any detail for this request.'} Check the id, or retry the request.
+        </p>
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
+          <Button variant="primary" onClick={requestRefresh}>
+            Retry
+          </Button>
+          <Button onClick={() => openTab('markets')}>Back to markets</Button>
+        </div>
       </div>
     );
   }
 
-  if (detailError || !coin) {
-    return (
-      <div className="rounded-xl border border-fuchsia-500/20 bg-gray-800/40 p-8 text-center backdrop-blur">
-        <h3 className="font-mono text-lg font-bold text-fuchsia-500">// ERROR_RESOLVING_NODE</h3>
-        <p className="mt-2 text-gray-400 font-mono text-xs">The system was unable to pull records for ID: {activeCoinId}</p>
-        <button
-          onClick={() => setActiveTab('dashboard')}
-          className="mt-6 rounded border border-fuchsia-500/30 px-4 py-2 font-mono text-xs text-fuchsia-500 hover:bg-fuchsia-500/10"
-        >
-          ← RETREAT_TO_DASHBOARD
-        </button>
-      </div>
-    );
-  }
-
-  const isUp = coin.market_data.price_change_percentage_24h >= 0;
-  const isWatchlisted = watchlist.includes(coin.id);
+  const market = coin.market_data;
+  const isWatched = watchlist.includes(coin.id);
+  const description = plainText(coin.description?.en ?? '');
+  const hasLongDescription = description.length > 320;
 
   return (
     <div className="space-y-6">
-      {/* Detail Navigation Title Bar */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between border-b border-cyan-400/10 pb-6">
-        <div className="flex items-center space-x-4">
-          <img src={coin.image.large} alt={coin.name} className="h-12 w-12 rounded-full" />
-          <div>
-            <div className="flex items-center space-x-2">
-              <h2 className="font-mono text-2xl font-bold uppercase tracking-wider text-white">
-                {coin.name}
-              </h2>
-              <span className="font-mono text-xs text-cyan-400 border border-cyan-400/20 bg-cyan-400/10 px-2 py-0.5 rounded uppercase">
-                {coin.symbol}
-              </span>
-            </div>
-            <p className="font-mono text-xs text-gray-500 mt-0.5">// NETWORK_IDENTITY_RESOLVED</p>
-          </div>
-        </div>
+      <a
+        href={hrefFor('markets')}
+        onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+          event.preventDefault();
+          openTab('markets');
+        }}
+        className="inline-flex min-h-9 items-center gap-1.5 text-sm text-muted hover:text-ink"
+      >
+        <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" focusable="false">
+          <path d="M11.5 5L6.5 10l5 5" />
+        </svg>
+        Markets
+      </a>
 
-        {/* Dynamic header controls with integrated Watchlist Button */}
-        <div className="flex items-center space-x-3 self-start sm:self-center">
-          <button
-            onClick={() => toggleWatchlist(coin.id)}
-            className={`rounded border px-4 py-2 font-mono text-xs transition-all duration-200 ${
-              isWatchlisted
-                ? 'border-amber-400 bg-amber-400/10 text-amber-400 shadow-[0_0_10px_rgba(251,191,36,0.15)]'
-                : 'border-cyan-400/20 text-gray-400 hover:border-cyan-400/60 hover:text-cyan-400'
-            }`}
-          >
-            {isWatchlisted ? '★ IN_WATCHLIST' : '☆ ADD_TO_WATCHLIST'}
-          </button>
-          <button
-            onClick={() => setActiveTab('dashboard')}
-            className="rounded border border-cyan-400/20 px-4 py-2 font-mono text-xs text-cyan-400 hover:border-cyan-400 hover:bg-cyan-400/5 transition-colors"
-          >
-            ← EXIT_TO_MARKET
-          </button>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        {/* Left Side Chart Frame */}
-        <div className="lg:col-span-2 space-y-6">
-          {chartLoading ? (
-            <div className="flex h-[380px] items-center justify-center rounded-xl border border-cyan-400/10 bg-gray-900/40 font-mono text-xs text-cyan-400">
-              <span className="animate-pulse">// REFRESHING_CHRONO_GRAPH...</span>
-            </div>
+      <div className="flex flex-wrap items-start justify-between gap-4 border-b border-line pb-6">
+        <div className="flex min-w-0 items-center gap-3">
+          {coin.image?.large ? (
+            <img src={coin.image.large} alt="" width={40} height={40} className="h-10 w-10 shrink-0 rounded-full bg-elevated" />
           ) : (
-            <PriceChart prices={prices} days={days} onDaysChange={setDays} />
+            <span aria-hidden="true" className="h-10 w-10 shrink-0 rounded-full bg-elevated" />
           )}
-
-          {/* Description Container */}
-          <div className="rounded-xl border border-cyan-400/20 bg-gray-900/40 p-6 backdrop-blur">
-            <h3 className="font-mono text-xs text-gray-500 uppercase tracking-widest">// ARCHIVE_DESCRIPTION:</h3>
-            <p className="mt-4 font-mono text-xs text-gray-400 leading-relaxed max-h-40 overflow-y-auto pr-2 scrollbar-thin whitespace-pre-line">
-              {extractSafeDescriptionText(coin.description.en)}
+          <div className="min-w-0">
+            <h1 className="truncate text-2xl font-semibold tracking-tight text-ink">{coin.name}</h1>
+            <p className="mt-0.5 flex items-center gap-2 text-sm uppercase tracking-wide text-faint">
+              {coin.symbol}
+              {sample && <Badge tone="warn">Sample data</Badge>}
             </p>
           </div>
         </div>
 
-        {/* Right Side Stats Frame */}
-        <div className="space-y-6">
-          <div className="rounded-xl border border-cyan-400/20 bg-gray-900/60 p-6 backdrop-blur">
-            <h3 className="font-mono text-xs text-gray-500 uppercase tracking-widest mb-6">// TELEMETRY_BREAKDOWN:</h3>
-            
-            <div className="space-y-4 font-mono text-xs">
-              <div className="flex justify-between border-b border-gray-800 pb-3">
-                <span className="text-gray-400">CURRENT_PRICE:</span>
-                <span className="font-bold text-white">
-                  ${coin.market_data.current_price.usd.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                </span>
-              </div>
-              
-              <div className="flex justify-between border-b border-gray-800 pb-3">
-                <span className="text-gray-400">NET_24H_SHIFT:</span>
-                <span className={`font-bold ${isUp ? 'text-emerald-400' : 'text-fuchsia-500'}`}>
-                  {isUp ? '▲' : '▼'} {coin.market_data.price_change_percentage_24h.toFixed(2)}%
-                </span>
-              </div>
-
-              <div className="flex justify-between border-b border-gray-800 pb-3">
-                <span className="text-gray-400">H_BOUND (24H):</span>
-                <span className="font-bold text-emerald-400">
-                  ${coin.market_data.high_24h.usd.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                </span>
-              </div>
-
-              <div className="flex justify-between border-b border-gray-800 pb-3">
-                <span className="text-gray-400">L_BOUND (24H):</span>
-                <span className="font-bold text-fuchsia-500">
-                  ${coin.market_data.low_24h.usd.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                </span>
-              </div>
-
-              <div className="flex justify-between border-b border-gray-800 pb-3">
-                <span className="text-gray-400">NET_MARKET_CAP:</span>
-                <span className="font-bold text-white">
-                  ${coin.market_data.market_cap.usd.toLocaleString()}
-                </span>
-              </div>
-
-              <div className="flex justify-between pb-1">
-                <span className="text-gray-400">TRANSACTION_VOL:</span>
-                <span className="font-bold text-white">
-                  ${coin.market_data.total_volume.usd.toLocaleString()}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
+        <Button
+          onClick={() => toggleWatchlist(coin.id)}
+          aria-pressed={isWatched}
+          variant={isWatched ? 'secondary' : 'primary'}
+          className={isWatched ? 'border-warn/50 text-warn-ink' : ''}
+        >
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill={isWatched ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" focusable="false">
+            <path d="M10 2.8l2.2 4.6 5 .7-3.6 3.6.9 5-4.5-2.4-4.5 2.4.9-5L2.8 8.1l5-.7z" />
+          </svg>
+          {isWatched ? 'In watchlist' : 'Add to watchlist'}
+        </Button>
       </div>
+
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+        <p className="tabular text-3xl font-semibold text-ink">{formatCurrency(market.current_price.usd)}</p>
+        <ChangeValue value={market.price_change_percentage_24h} />
+        <span className="text-sm text-muted">past 24 hours</span>
+      </div>
+
+      <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {[
+          { label: 'Market cap', value: formatCompactCurrency(market.market_cap.usd) },
+          { label: '24h volume', value: formatCompactCurrency(market.total_volume.usd) },
+          { label: '24h high', value: formatCurrency(market.high_24h.usd) },
+          { label: '24h low', value: formatCurrency(market.low_24h.usd) },
+        ].map((stat) => (
+          <div key={stat.label} className="rounded-xl border border-line bg-surface p-4">
+            <dt className="text-xs text-faint">{stat.label}</dt>
+            <dd className="tabular mt-1 text-base font-medium text-ink">{stat.value}</dd>
+          </div>
+        ))}
+      </dl>
+
+      <PriceChart
+        prices={chart.prices}
+        days={days}
+        onDaysChange={setDays}
+        loading={chart.loading}
+        sample={chart.sample}
+        coinName={coin.name}
+      />
+
+      {description !== '' && (
+        <section aria-labelledby="about-heading" className="rounded-xl border border-line bg-surface p-5">
+          <h2 id="about-heading" className="text-sm font-medium text-muted">
+            About {coin.name}
+          </h2>
+          <p className={`mt-2 text-sm leading-relaxed text-muted ${showFullDescription || !hasLongDescription ? '' : 'line-clamp-4'}`}>
+            {description}
+          </p>
+          {hasLongDescription && (
+            <button
+              type="button"
+              onClick={() => setShowFullDescription((current) => !current)}
+              aria-expanded={showFullDescription}
+              className="mt-2 min-h-9 text-sm font-medium text-accent-ink hover:text-ink"
+            >
+              {showFullDescription ? 'Show less' : 'Show more'}
+            </button>
+          )}
+        </section>
+      )}
     </div>
   );
 }

@@ -1,171 +1,110 @@
-***
+# Crypto Tracker
 
-# NEXUS_SYS: Cyberpunk Crypto Price Tracker Dashboard
+Prices for the 20 largest coins, a watchlist, and a small portfolio ledger —
+built with React 19, Vite 8, TypeScript 6 and Tailwind CSS v4, with market data
+from the CoinGecko API.
 
-A responsive, high-performance cryptocurrency price tracking terminal and local asset ledger built with **React 19**, **Vite 8**, **TypeScript 6**, and **Tailwind CSS v4** [3].
+Live demo: <https://crypto-price-tracker-dashboard-five.vercel.app/>
 
-Powered directly by the **CoinGecko API** (Demo Plan), the interface features an offline-resilient architecture, dynamic search-to-market pipelines, custom interactive SVG visualization, and local storage state persistence [1].
+## What it does
 
-**🔗 Production Deployment Link:** [https://crypto-price-tracker-dashboard-five.vercel.app/](https://crypto-price-tracker-dashboard-five.vercel.app/)
+- **Markets** — the top 20 coins by market cap with price, 24-hour change, market
+  cap and a 7-day sparkline. Grid or list layout; the search box queries CoinGecko
+  and falls back to filtering what is already loaded if search is unavailable.
+- **Watchlist** — coins you star, stored in this browser. The count in the sidebar
+  updates as you star and unstar.
+- **Coin detail** — price, 24-hour stats, an SVG price chart with 1D / 7D / 30D
+  ranges and a hover crosshair, and the coin's description.
+- **Portfolio** — record a buy (coin, quantity, price; leave the price blank to use
+  the current one) to see total value, cost basis and profit or loss per coin.
+  Removing a transaction is undoable rather than a dialog.
 
----
+Every view has a URL (`?view=markets`, `?view=watchlist`, `?view=coin-detail&coin=bitcoin`,
+`?view=portfolio`), so links, bookmarks, opening in a new tab and the browser back
+button all behave the way you expect.
 
-## 🛠️ Tech Stack & Protocols
+## Live prices vs sample prices
 
-*   **Compiler & Bundler:** React 19.2.6 + Vite 8.0.12 + TypeScript 6.0.2 [3]
-*   **Style Engine:** Tailwind CSS v4.3.1 (utilizing the native `@tailwindcss/vite` plugin) [3]
-*   **Data Stream Source:** CoinGecko API v3 (Demo Tier) [1]
-*   **Backend Proxy Runtime:** Vercel Node.js Serverless Environment [1.2.6]
-*   **Storage Mechanics:** Browser-native `localStorage` for watchlists and transaction ledgers
-*   **Visualizations:** Inline responsive vector calculations (zero external plotting dependencies)
+The app never shows invented numbers without saying so.
 
----
+- When CoinGecko answers, the header shows **Live prices** and the time of the last
+  update. Responses are cached in memory for 45 seconds, and **Refresh** forces a
+  new request.
+- When it does not (offline, rate limited, upstream error), a notice under the header
+  reads **Sample data — live prices are unavailable (HTTP …)** with a **Retry**
+  button, and the affected view carries a `Sample data` badge. Sample rows are
+  fixed placeholder coins from `src/utils/sampleData.ts`; the sample chart is a
+  resampled sparkline, never random noise.
+- A portfolio is never seeded. It starts empty, and every figure in it comes from
+  what you entered and the current prices.
 
-## ⚡ Core Features
+## Running it locally
 
-### 1. Unified Serverless API Proxy (Security Hardened)
-*   Bypasses client-side API key exposure entirely by routing all data ingestion through a secure backend proxy (`api/coingecko.ts`) [1.2.6].
-*   Vercel Serverless routing uses `vercel.json` rewrites to funnel all `/api/*` requests cleanly to the single secure function, keeping the private API key hidden from the browser console [1.2.7].
-
-### 2. Request Deduplication & Cache (Rate-Limit Protection)
-*   **Promise Collapsing:** If React or network mounts trigger duplicate simultaneous fetches (such as React Strict Mode during development), the system collapses them into a single active promise to prevent duplicate API hits [1.2.5, 1.2.6].
-*   **45s TTL Caching:** Fetched endpoints are cached using an `unknown`-typed local Map, protecting the Demo Plan's **30 requests per minute** limit [1, 1.1.7]. If the API is rate-limited (HTTP `429`), the system seamlessly falls back to local core telemetry (`mockData.ts`).
-
-### 3. Dual-Layout Asset Explorer (Grid & List Viewports)
-*   Offers layout options (Grid and List views) to explore top cryptocurrencies.
-*   Assets are rendered with mini historical trend indicators mapped directly from raw sparkline coordinates [1].
-
-### 4. Custom Memoized SVG Charting
-*   Our timeline chart (`PriceChart.tsx`) compiles coordinate arrays into inline SVG vectors using `useMemo` optimizations.
-*   Recalculation occurs only when the timeline dataset changes, guaranteeing lag-free tracking during mouse movements and vertical crosshair snapping.
-
-### 5. Interactive Ledger Portfolio (`CODENAME_LEDGER`)
-*   An asset manager that tracks custom entry points using lazy-loading state initializers to prevent cascading re-renders.
-*   Uses a safe external constructor to bypass purity issues (`Math.random` / `Date.now`) inside component scopes.
-
-### 6. XSS-Safe Render Pipelines
-*   CoinGecko description strings are processed through a native regex tags-stripper to render plain, clean text, eliminating the DOM injection security risks of raw `dangerouslySetInnerHTML`.
-
----
-
-## 📂 Directory Structure
-
-```text
-.
-├── api/
-│   └── coingecko.ts                # Unified serverless API proxy handler (private credentials)
-├── public/
-│   ├── favicon.svg                 # System brand asset
-│   └── icons.svg
-├── src/
-│   ├── assets/
-│   │   └── styles/
-│   │       └── index.css           # Tailwind v4 configuration directives & custom @theme tokens
-│   ├── components/
-│   │   ├── crypto/
-│   │   │   ├── CoinGrid.tsx        # Card display layout
-│   │   │   ├── CoinRow.tsx         # Tabular data row display
-│   │   │   ├── PriceChart.tsx      # Inline optimized SVG line graph
-│   │   │   └── Sparkline.tsx       # Mini zero-dependency list graph
-│   │   └── layout/
-│   │       ├── MainLayout.tsx      # Main layout coordinator
-│   │       ├── Sidebar.tsx         # Sidebar navigation and status footer
-│   │       └── Topbar.tsx          # Dynamic diagnostics header
-│   ├── context/
-│   │   ├── AppContext.ts           # React Context declaration (split for Fast Refresh)
-│   │   └── AppProvider.tsx         # State provider component
-│   ├── hooks/
-│   │   ├── useApp.ts               # Custom global context hook
-│   │   └── useCoinGecko.ts         # React Hooks for details, markets, and charts
-│   ├── services/
-│   │   └── coingecko.ts            # Client service calling the relative /api proxy path
-│   ├── utils/
-│   │   └── mockData.ts             # Offline telemetry fallback profiles
-│   ├── views/
-│   │   ├── Dashboard.tsx           # Main explore console and search view
-│   │   ├── CoinDetail.tsx          # XSS-safe coin detailed performance panel
-│   │   └── Portfolio.tsx           # Optimized transaction ledger tracking tool
-│   ├── App.tsx                     # Global context bootsrapper
-│   └── main.tsx                    # Render entry point
-├── .env.example                    # Template environment variables configuration
-├── eslint.config.js
-├── package.json
-├── vercel.json                     # Vercel routing configuration & API rewrites
-├── vite.config.ts                  # Vite build tool and local dev server proxy configurations
-└── README.md
-```
-
----
-
-## 🚀 Getting Started
-
-### Prerequisites
-Make sure you have **Node.js** (v18+) and **npm** installed on your local computer.
-
-### 1. Clone & Install Dependencies
-Clone the repository and install the required modules:
 ```bash
-git clone <your-repository-url>
-cd crypto-price-tracker-dashboard
-
 npm install
+cp .env.example .env      # then put your CoinGecko key in COINGECKO_API_KEY
+npm run dev               # http://localhost:5173
 ```
 
-### 2. Configure Environment Variables
-Copy the environment template and configure your parameters:
-```bash
-cp .env.example .env
-```
+`npm run dev` and `npm run preview` both serve `/api/*` through Vite's proxy to
+`https://api.coingecko.com/api/v3`, adding the `x-cg-demo-api-key` header from
+`COINGECKO_API_KEY`. Without a key the upstream quota is small, so the app will show
+its sample notice quickly — that is the labelled degraded path, not a crash.
 
-Open `.env` and assign your variables. For local development, choose **one** of the following setups:
+`COINGECKO_API_KEY` has no `VITE_` prefix on purpose: only `VITE_`-prefixed
+variables are inlined into the browser bundle, and this key must stay on the
+server side.
 
-#### Option A: Running with Vercel CLI (Recommended)
-Add your private key directly to your `.env` (without `VITE_` prefix):
-```env
-# .env
-COINGECKO_API_KEY=your_secret_key_here
-```
-Run with:
-```bash
-# Install CLI
-npm i -g vercel
+## Deployment
 
-# Run development server
-vercel dev
-```
-Open [http://localhost:3000](http://localhost:3000) to inspect.
+`api/coingecko.ts` is the production proxy (a Vercel function). It:
 
-#### Option B: Running with Vite Dev Proxy
-Add your key using the Vite prefix:
-```env
-# .env
-VITE_API_KEY=your_secret_key_here
-```
-Run with:
-```bash
-npm run dev
-```
-Open [http://localhost:5173](http://localhost:5173) to inspect.
+1. accepts only exact origins and hosts (the deployment domain plus the local dev
+   ports) — no prefix matching, no missing-Origin fallback;
+2. proxies only `/coins/markets`, `/search`, `/coins/{id}` and
+   `/coins/{id}/market_chart`;
+3. rate limits to 20 requests per minute per IP before anything goes upstream;
+4. returns 500 rather than calling out without `COINGECKO_API_KEY` set.
 
----
+Set `COINGECKO_API_KEY` in the Vercel project's environment variables.
 
-## 💻 Available Scripts
+## Design system
 
-These scripts are mapped inside `package.json` to manage development, compilation, and linting [3]:
+One palette, defined as Tailwind v4 `@theme` tokens in
+`src/assets/styles/index.css`: dark navy surfaces (`#0c0f14` canvas), a single blue
+accent (`#2f6feb` filled buttons, `#6ea8ff` text), green/red only for
+direction, and amber only for the sample-data state. Filled buttons **darken** on
+hover so white text stays above 4.5:1. The palette header comment records the
+measured ratios, and `npm run contrast` re-measures 26 foreground/background pairs
+and exits non-zero if any drop below their threshold (4.5:1 for text, 3:1 for
+bounds and icons).
 
-*   `npm run dev`: Boots the local Vite development server [3].
-*   `npm run build`: Compiles TypeScript files and builds the optimized client bundle for production deployment [3].
-*   `npm run lint`: Checks project files for standard style and syntax violations via ESLint [3].
-*   `npm run preview`: Boots a local static server to preview the built production folder locally [3].
+## Scripts
 
----
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Vite dev server with the `/api` proxy |
+| `npm run build` | Type-check (`tsc -b`) then build to `dist/` |
+| `npm run preview` | Serve `dist/` on port 4173 (proxy included) |
+| `npm run lint` | ESLint |
+| `npm test` | Unit tests (`node --test`, 18 tests: formatting, storage, sample data) |
+| `npm run contrast` | Palette contrast gate |
 
-## 🔒 Security & API Integration
+## Data and privacy
 
-### Serverless Proxy Isolation
-The application implements backend-forwarded headers:
-*   **Client side:** The browser only fetches relative paths from your local server (e.g., `/api/coins/markets`) [1.2.7]. It never exposes the raw CoinGecko host or your key.
-*   **Server side:** Vercel processes the request on a private Node.js runtime, appends the secret environment variable `COINGECKO_API_KEY`, and returns the sanitized payload safely [1.2.4, 1.2.6].
+There is no account and no server-side store. The watchlist and portfolio live in
+`localStorage` under `cryptoTracker:watchlist` and `cryptoTracker:holdings`. Data
+saved under the old `nexus_*` keys is migrated on first load and the old keys are
+removed; unreadable values are copied to a `:corrupt` key and ignored instead of
+breaking the page. In a browser that blocks storage the app still works, it just
+forgets between visits.
 
-### Legal Compliance Attribution
-This dashboard fully complies with the CoinGecko Style Guide, displaying proper legal attribution globally within the Sidebar footer and the Dashboard viewport [2].
+## Known limits
+
+- CoinGecko's demo tier is rate limited; heavy use of the Refresh button will hit it
+  and the app will label the fallback.
+- Price history comes from CoinGecko's `market_chart`; the chart shows what that
+  endpoint returns for the chosen range.
+- `npm audit` reports nine moderate advisories, all in ESLint / typescript-eslint
+  (development only, no runtime dependency); no high or critical advisories in any
+  dependency, and none at all in the production dependencies.
